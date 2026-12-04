@@ -3,7 +3,7 @@ title: "STAT 408 Final Project: Predicting House Prices in King County"
 output:
   html_document:
     df_print: paged
-date: "2026-11-23"
+date: "2026-11-20"
 ---
 
 ```{r setup, include=FALSE}
