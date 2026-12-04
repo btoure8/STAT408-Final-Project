@@ -1,5 +1,5 @@
 # STAT408-Final-Project
-House price prediction in King County using regression methods
+House price prediction in King County using regression methods.
 
 This repository contains the R code used for the final project.
 
