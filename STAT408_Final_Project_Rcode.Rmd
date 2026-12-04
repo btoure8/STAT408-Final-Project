@@ -1,0 +1,434 @@
+---
+title: "STAT 408 Final Project: Predicting House Prices in King County"
+output:
+  html_document:
+    df_print: paged
+date: "2026-11-23"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Project overview
+
+This project compares seven regression models for predicting house prices in King County, USA.
+
+Download `kc_house_data.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/harlfoxem/housesalesprediction) and place it in the same folder as this R Markdown file.
+
+Required packages: `car`, `lmtest`, `glmnet`, `lme4` (version supporting `autoscale`), and `knitr`. Install missing packages before running the analysis.
+
+```{r packages}
+library(car)
+library(lmtest)
+library(glmnet)
+```
+
+## Phase 1: Data Exploration and Preparation
+
+```{r}
+# Import, explore, and prepare the housing data for analysis.
+
+housing <- read.csv("kc_house_data.csv")
+```
+
+```{r}
+dim(housing)
+names(housing)
+head(housing)
+str(housing)
+summary(housing)
+```
+
+```{r}
+colSums(is.na(housing))
+sum(duplicated(housing))
+sum(duplicated(housing$id))
+```
+
+```{r}
+housing[duplicated(housing$id) |
+        duplicated(housing$id, fromLast = TRUE),
+        c("id", "date", "price")]
+```
+
+```{r}
+summary(housing$price)
+sd(housing$price)
+```
+
+```{r}
+hist(housing$price,
+     main = "Distribution of House Prices",
+     xlab = "House Price ($)",
+     col = "lightblue")
+```
+
+```{r}
+plot(housing$sqft_living, housing$price,
+     main = "House Price vs Living Area",
+     xlab = "Living Area (sq ft)",
+     ylab = "House Price ($)",
+     col = "steelblue")
+```
+
+```{r}
+plot(housing$bathrooms, housing$price,
+     main = "House Price vs Bathrooms",
+     xlab = "Number of Bathrooms",
+     ylab = "House Price ($)")
+```
+
+```{r}
+length(unique(housing$zipcode))
+summary(housing$lat)
+summary(housing$long)
+```
+
+```{r}
+plot(housing$long, housing$lat,
+     main = "Geographic Distribution of Houses",
+     xlab = "Longitude",
+     ylab = "Latitude",
+     pch = 16, cex = 0.3)
+```
+
+```{r}
+housing$zipcode <- as.factor(housing$zipcode)
+```
+
+```{r}
+housing[housing$bedrooms > 10,
+        c("id", "price", "bedrooms", "bathrooms", "sqft_living")]
+```
+
+## Phase 2: Multiple Linear Regression
+
+```{r}
+# Split the data, fit linear regression models, and check model assumptions.
+
+set.seed(1)
+
+property_ids <- unique(housing$id)
+
+train_ids <- sample(property_ids,
+                    size = floor(0.8 * length(property_ids)))
+
+train <- housing[housing$id %in% train_ids, ]
+test <- housing[!(housing$id %in% train_ids), ]
+
+dim(train)
+dim(test)
+
+```
+
+```{r}
+model_1 <- lm(price ~ sqft_living + bedrooms + bathrooms +
+             grade + condition + waterfront + yr_built,
+             data = train)
+
+summary(model_1)
+```
+
+```{r}
+plot(model_1)
+```
+
+```{r}
+vif(model_1)
+```
+
+```{r}
+bptest(model_1)
+```
+
+```{r}
+model_log <- lm(log(price) ~ sqft_living + bedrooms + bathrooms +
+                grade + condition + waterfront + yr_built,
+                data = train)
+
+summary(model_log)
+
+plot(model_log)
+
+bptest(model_log)
+```
+
+## Phase 3: Variable Selection
+
+```{r}
+# Apply forward selection, Lasso, and Ridge regression to compare predictors.
+
+model_null <- lm(price ~ 1, data = train)
+
+model_forward <- step(
+  model_null,
+  scope = formula(model_1),
+  direction = "forward"
+)
+
+summary(model_forward)
+
+model_forward$anova
+```
+
+```{r}
+x_train <- model.matrix(price ~ sqft_living + bedrooms +
+                        bathrooms + grade + condition +
+                        waterfront + yr_built,
+                        data = train)[, -1]
+
+y_train <- train$price
+
+dim(x_train)
+length(y_train)
+```
+
+```{r}
+set.seed(1)
+
+ids <- unique(train$id)
+id_folds <- sample(rep(1:10, length.out = length(ids)))
+foldid <- id_folds[match(train$id, ids)]
+
+cv_lasso <- cv.glmnet(x_train, y_train,
+                      alpha = 1,
+                      nfolds = 10,
+                      foldid = foldid)
+
+plot(cv_lasso)
+
+cv_lasso$lambda.min
+
+coef(cv_lasso, s = "lambda.min")
+```
+
+```{r}
+cv_ridge <- cv.glmnet(x_train, y_train,
+                      alpha = 0,
+                      nfolds = 10,
+                      foldid = foldid)
+
+plot(cv_ridge)
+
+cv_ridge$lambda.min
+
+coef(cv_ridge, s = "lambda.min")
+```
+
+```{r}
+selection_results <- data.frame(
+  Method = c("Original OLS",
+             "Forward Selection",
+             "Lasso",
+             "Ridge"),
+  Predictors = c(
+    length(coef(model_1)) - 1,
+    length(coef(model_forward)) - 1,
+    sum(coef(cv_lasso, s = "lambda.min")[-1, ] != 0),
+    sum(coef(cv_ridge, s = "lambda.min")[-1, ] != 0)
+  ),
+  Lambda = c(NA, NA,
+             cv_lasso$lambda.min,
+             cv_ridge$lambda.min)
+)
+
+print(selection_results)
+```
+
+## Phase 4: Independence and Spatial Effects
+
+```{r}
+# Examine residuals by ZIP code and fit mixed-effects regression models.
+
+train$residuals <- residuals(model_1)
+
+zip_residuals <- aggregate(
+  x = train$residuals,
+  by = list(zipcode = train$zipcode),
+  FUN = base::mean
+)
+names(zip_residuals)[2] <- "average_residual"
+
+print(zip_residuals, row.names = FALSE)
+
+boxplot(residuals ~ zipcode,
+        data = train,
+        main = "Residuals by ZIP Code",
+        xlab = "ZIP Code",
+        ylab = "Residuals",
+        las = 2,
+        cex.axis = 0.5)
+
+abline(h = 0, col = "purple", lwd = 2)
+```
+
+```{r}
+model_zip <- lme4::lmer(price ~ sqft_living + bedrooms +
+                         bathrooms + grade + condition +
+                         waterfront + yr_built +
+                         (1 | zipcode),
+                       data = train,
+                       control = lme4::lmerControl(autoscale = TRUE))
+
+summary(model_zip)
+```
+
+```{r}
+plot(fitted(model_zip), residuals(model_zip),
+     main = "Residuals vs Fitted - Mixed Effects",
+     xlab = "Fitted Values",
+     ylab = "Residuals")
+
+abline(h = 0, col = "purple", lwd = 2)
+
+qqnorm(residuals(model_zip),
+       main = "Normal Q-Q Plot - Mixed Effects")
+
+qqline(residuals(model_zip), col = "purple", lwd = 2)
+```
+
+```{r}
+model_zip_log <- lme4::lmer(log(price) ~ sqft_living +
+                             bedrooms + bathrooms +
+                             grade + condition +
+                             waterfront + yr_built +
+                             (1 | zipcode),
+                           data = train,
+                           control = lme4::lmerControl(autoscale = TRUE))
+
+summary(model_zip_log)
+```
+
+```{r}
+plot(fitted(model_zip_log), residuals(model_zip_log),
+     main = "Residuals vs Fitted - Log Mixed Effects",
+     xlab = "Fitted Values",
+     ylab = "Residuals")
+
+abline(h = 0, col = "purple", lwd = 2)
+
+qqnorm(residuals(model_zip_log),
+       main = "Normal Q-Q Plot - Log Mixed Effects")
+
+qqline(residuals(model_zip_log), col = "purple", lwd = 2)
+```
+
+## Phase 5: Model Evaluation and Comparison
+
+```{r}
+# Evaluate and compare all seven models using test MSE.
+
+pred_ls <- predict(model_1, newdata = test)
+
+mse_ls <- mean((test$price - pred_ls)^2)
+
+mse_ls
+```
+
+```{r}
+pred_log <- predict(model_log, newdata = test)
+
+smearing_log <- mean(exp(residuals(model_log)))
+pred_log_price <- exp(pred_log) * smearing_log
+
+mse_log <- mean((test$price - pred_log_price)^2)
+
+mse_log
+```
+
+```{r}
+pred_forward <- predict(model_forward, newdata = test)
+
+mse_forward <- mean((test$price - pred_forward)^2)
+
+mse_forward
+```
+
+```{r}
+x_test <- model.matrix(price ~ sqft_living + bedrooms +
+                         bathrooms + grade + condition +
+                         waterfront + yr_built,
+                       data = test)[, -1]
+
+pred_lasso <- predict(cv_lasso, newx = x_test,
+                      s = "lambda.min")
+
+mse_lasso <- mean((test$price - pred_lasso)^2)
+
+mse_lasso
+```
+
+```{r}
+pred_ridge <- predict(cv_ridge, newx = x_test,
+                      s = "lambda.min")
+
+mse_ridge <- mean((test$price - pred_ridge)^2)
+
+mse_ridge
+```
+
+```{r}
+pred_zip <- predict(model_zip, newdata = test)
+
+mse_zip <- mean((test$price - pred_zip)^2)
+
+mse_zip
+```
+
+```{r}
+pred_zip_log <- predict(model_zip_log, newdata = test)
+
+smearing_zip <- mean(exp(residuals(model_zip_log)))
+pred_zip_log_price <- exp(pred_zip_log) * smearing_zip
+
+mse_zip_log <- mean((test$price - pred_zip_log_price)^2)
+
+mse_zip_log
+```
+
+```{r}
+results <- data.frame(
+  Model = c("Least Squares",
+            "Log-transformed Regression",
+            "Forward Selection",
+            "Lasso Regression",
+            "Ridge Regression",
+            "Mixed-effects Regression",
+            "Log-transformed Mixed Effects"),
+
+  Test_MSE = c(mse_ls,
+               mse_log,
+               mse_forward,
+               mse_lasso,
+               mse_ridge,
+               mse_zip,
+               mse_zip_log)
+)
+
+print(results)
+
+results[which.min(results$Test_MSE), ]
+```
+
+## Phase 6: Final Model Selection and Interpretation
+
+```{r}
+# Select the final model and interpret its coefficients and prediction improvement.
+
+final_model <- model_zip_log
+
+summary(final_model)
+
+improvement <- ((mse_ls - mse_zip_log) / mse_ls) * 100
+
+improvement
+```
+
+```{r}
+coefficients <- lme4::fixef(final_model)
+
+percentage_change <- (exp(coefficients[-1]) - 1) * 100
+
+round(percentage_change, 4)
+```
